@@ -2057,6 +2057,9 @@ matrix_synapse_experimental_features_custom:
   msc4512_enabled: true
   msc4502_enabled: true
 
+# В новых MDAD native AS включён автоматически и дублирует наш rtc/livekit prefix.
+matrix_livekit_jwt_service_appservice_enabled: false
+
 # AS-режим появился в 0.7; держим latest - mdad сам подтянет свежий образ
 # (ghcr :latest = 0.7.0 на сегодня; self-build на arm при latest чеканит main)
 matrix_livekit_jwt_service_version: latest

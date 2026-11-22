@@ -5,7 +5,7 @@
 # Проверяет состояние запущенного Matrix-сервера одной командой.
 #
 # Проверки:
-#   1. Docker и compose-стек (matrix-postgres, matrix-synapse, ...)
+#   1. Docker и развёртывание (Compose или MDAD/systemd)
 #   2. Homeserver: /_matrix/federation/v1/version и /_matrix/client/versions
 #   3. PostgreSQL - контейнер жив и принимает соединения
 #   4. Reverse proxy (nginx или Traefik) - порт 443 и ACME
@@ -36,6 +36,7 @@ DOMAIN=""
 SKIP_BACKUP=false
 JSON_OUT=false
 BACKUP_DIR="/var/matrix/backup"
+MDAD_BACKUP_DIR="${MDAD_BACKUP_DIR:-/var/matrix/postgres-backup/data}"
 DISK_MIN_FREE_MB=2048
 COMPOSE_DIR="/matrix"
 COMPOSE_TIMEOUT=5
@@ -150,7 +151,15 @@ check_docker() {
             record fail "compose" "только $running/$total сервисов запущено"
         fi
     else
-        record warn "compose" "${COMPOSE_DIR}/docker-compose.yml не найден (не развёрнуто?)"
+        local synapse_running
+        synapse_running=$(docker inspect --format '{{.State.Running}}' matrix-synapse 2>/dev/null || true)
+        if [[ "$synapse_running" == "true" ]]; then
+            record ok "mdad" "matrix-synapse запущен через systemd"
+        elif [[ -n "$synapse_running" || -f /etc/systemd/system/matrix-synapse.service ]]; then
+            record fail "mdad" "matrix-synapse не запущен"
+        else
+            record warn "deployment" "ни Compose, ни MDAD Synapse не найдены"
+        fi
     fi
 }
 
@@ -277,17 +286,24 @@ check_backup_freshness() {
     if [[ "$SKIP_BACKUP" == true ]]; then
         return
     fi
-    if [[ ! -d "$BACKUP_DIR" ]]; then
-        record warn "backup dir" "${BACKUP_DIR} не существует (бэкап ещё не делался?)"
+    local latest="" source_dir="$BACKUP_DIR"
+    if [[ -d "$BACKUP_DIR" ]]; then
+        # backup.sh: каталоги с timestamp и общий pg_dumpall.
+        latest=$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d -name '2*' \
+            -printf '%T@ %p\n' 2>/dev/null |
+            sort -n | tail -1 | awk '{print $2}')
+    elif [[ -d "${MDAD_BACKUP_DIR}/last" ]]; then
+        # Штатный matrix-postgres-backup: по одному дампу на БД в last/.
+        source_dir="${MDAD_BACKUP_DIR}/last"
+        latest=$(find "$source_dir" -maxdepth 1 -type f -name '*.sql.gz' \
+            -printf '%T@ %p\n' 2>/dev/null |
+            sort -n | tail -1 | awk '{print $2}')
+    else
+        record warn "backup dir" "${BACKUP_DIR} и ${MDAD_BACKUP_DIR} не существуют"
         return
     fi
-    # Ищем самый свежий каталог с датой в имени (формат: 2* от pg_dumpall)
-    local latest
-    latest=$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d -name '2*' \
-        -printf '%T@ %p\n' 2>/dev/null |
-        sort -n | tail -1 | awk '{print $2}')
     if [[ -z "$latest" ]]; then
-        record warn "backup" "не найдено каталогов с датой в ${BACKUP_DIR}"
+        record warn "backup" "не найдено снимков в ${source_dir}"
         return
     fi
     # latest mtime

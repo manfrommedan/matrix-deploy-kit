@@ -904,6 +904,19 @@ PATCHEOF
         fi
     fi
 
+    if grep -qE '^[[:space:]]*-[[:space:]]*/data/lk-as\.yaml[[:space:]]*$' "$vars_file"; then
+        local native_livekit_as
+        native_livekit_as=$(_vars_yml "matrix_livekit_jwt_service_appservice_enabled")
+        if [[ "$native_livekit_as" != "false" ]]; then
+            warn "Legacy lk-as.yaml конфликтует с автоматическим LiveKit AS в новом MDAD"
+            info "Оставляю одну registration: matrix_livekit_jwt_service_appservice_enabled=false"
+            if [[ "$DRY_RUN" != true ]]; then
+                vars_disable_native_livekit_as_for_legacy "$vars_file"
+            fi
+            issues=$((issues + 1))
+        fi
+    fi
+
     if ((issues == 0)); then
         log "Конфликтов не обнаружено"
     else

@@ -275,13 +275,17 @@ upstream MADA поменял имена переменных, будут вид�
 
 ## Бэкап
 
+При включённом в wizard бэкапе PostgreSQL MDAD ежедневно сохраняет дампы всех
+баз в `/var/matrix/postgres-backup/data/` (`last`, `daily`, `weekly`, `monthly`).
+
+Для дополнительного полного снимка с конфигами Synapse/MAS и signing keys:
+
 ```bash
-bash /root/matrix-docker-ansible-deploy/tools/backup.sh
-# По крону: 0 4 * * *  (ежедневно в 4 утра)
+BACKUP_DIR=/var/matrix/backup MATRIX_DATA_PATH=/var/matrix \
+  bash /root/matrix-deploy-kit/tools/backup.sh
 ```
 
-Сохраняет `pg_dumpall` (БД Synapse + MAS) и конфиги в `/var/matrix/backup/`.
-**Не сохраняет `media_store`** (загруженные файлы) - это сознательное
+**Не сохраняется `media_store`** (загруженные файлы) - это сознательное
 ограничение, см. [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 
 ## Мониторинг

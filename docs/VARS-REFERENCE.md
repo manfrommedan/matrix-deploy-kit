@@ -393,6 +393,10 @@ matrix_synapse_experimental_features_custom:
   msc4512_enabled: true
   msc4502_enabled: true   # is_joined-эндпоинт; без него jwt-service >= 0.9 → 502 на /sfu/get
 
+# Обязательно для этого legacy-варианта: новый MDAD иначе создаёт вторую
+# registration с тем же rtc/livekit prefix, и Synapse 1.165+ не стартует.
+matrix_livekit_jwt_service_appservice_enabled: false
+
 # AS-режим есть с 0.7; latest = mdad сам держит образ свежим
 # (ghcr :latest = 0.7.0 на сегодня; self-build на arm при latest чеканит main)
 matrix_livekit_jwt_service_version: latest

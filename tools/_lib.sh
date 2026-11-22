@@ -17,6 +17,7 @@
 #   gen_dynamic_port [min] [max] [used] - случайный свободный порт
 #   vars_check_naming <vars.yml> [--strict] - отлов переменных,
 #       переименованных апстримом плейбука (и опечаток во флагах бриджей)
+#   vars_disable_native_livekit_as_for_legacy <vars.yml> - запрет дубля AS
 # =============================================================================
 
 # Не делать set -u здесь, чтобы скрипт мог подключаться с ужесточённым режимом.
@@ -166,4 +167,18 @@ vars_check_naming() {
     done < <(sed -n 's/^\(matrix_bridge_[a-z0-9_]*_enabled\):.*/\1/p' "$file")
 
     return 0
+}
+
+# MDAD теперь сам включает LiveKit AS; старая lk-as.yaml с тем же proxy_prefix
+# несовместима с ним и роняет Synapse 1.165+ при загрузке registrations.
+vars_disable_native_livekit_as_for_legacy() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    grep -qE '^[[:space:]]*-[[:space:]]*/data/lk-as\.yaml[[:space:]]*$' "$file" || return 0
+
+    if grep -q '^matrix_livekit_jwt_service_appservice_enabled:' "$file"; then
+        sed -i 's/^matrix_livekit_jwt_service_appservice_enabled:.*/matrix_livekit_jwt_service_appservice_enabled: false/' "$file"
+    else
+        printf '\n# Legacy /data/lk-as.yaml и нативный MDAD AS взаимоисключающи.\nmatrix_livekit_jwt_service_appservice_enabled: false\n' >>"$file"
+    fi
 }

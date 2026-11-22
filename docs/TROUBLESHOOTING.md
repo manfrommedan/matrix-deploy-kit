@@ -239,7 +239,27 @@ matrix_synapse_experimental_features_custom:
 
 ---
 
-## 8. Synapse "FederationDeniedError 403" в логах
+## 8. Synapse 1.165 crash-loop: `proxy_prefix values must not overlap`
+
+**Симптом:** после обновления `matrix-synapse` бесконечно перезапускается. В
+`journalctl -u matrix-synapse` есть:
+`io.element.msc4512.proxy_prefix values must not overlap across application services: rtc/livekit`
+и два файла: `/data/lk-as.yaml` и `/matrix-livekit-jwt-service-registration.yaml`.
+
+**Причина:** новый MDAD автоматически включает собственный LiveKit Application
+Service, а старые версии kit при включённом AS-режиме используют отдельную
+`lk-as.yaml`. Synapse 1.165 запрещает одинаковый proxy prefix у двух registrations.
+
+**Решение:** оставить kit'овскую registration и выключить дублирующий native AS:
+```yaml
+matrix_livekit_jwt_service_appservice_enabled: false
+```
+Затем выполнить `just install-all` из каталога MDAD. Актуальный
+`tools/update.sh` делает это автоматически до применения обновления.
+
+---
+
+## 9. Synapse "FederationDeniedError 403" в логах
 
 **Симптом:** WARNING/ERROR при старте synapse: `FederationDeniedError 403: Federation denied with matrix.org`.
 
@@ -258,7 +278,7 @@ Tradeoff: server-to-server federation сигнатур станет провер
 
 ---
 
-## 9. Element Admin показывает "Failed to load" для Synapse version / Rooms
+## 10. Element Admin показывает "Failed to load" для Synapse version / Rooms
 
 **Симптом:** Element Admin dashboard загружается, видит users (через MAS API), но **Synapse version** и **Rooms total** показывают "Failed to load".
 
@@ -268,7 +288,7 @@ Tradeoff: server-to-server federation сигнатур станет провер
 
 ---
 
-## 10. nginx warn `"ssl_stapling" ignored, no OCSP responder URL`
+## 11. nginx warn `"ssl_stapling" ignored, no OCSP responder URL`
 
 **Симптом:** при `nginx -s reload` или старте - много warnings про ssl_stapling.
 
@@ -278,7 +298,7 @@ Tradeoff: server-to-server federation сигнатур станет провер
 
 ---
 
-## 11. ntfy: Element Android/iOS не получает push-уведомления
+## 12. ntfy: Element Android/iOS не получает push-уведомления
 
 **Симптом:** в Element Android `Settings → Troubleshoot → Troubleshoot notifications` показывает
 "distributor: FCM" (а не ntfy), либо "no distributors available", либо уведомления не приходят
@@ -343,7 +363,7 @@ docker exec matrix-postgres psql -U matrix -d synapse \
 
 ---
 
-## 12. Хочу поднять ntfy на своём домене (например `push.example.com`)
+## 13. Хочу поднять ntfy на своём домене (например `push.example.com`)
 
 **Симптом:** по дефолту ntfy живёт на `ntfy.example.com`, но ты хочешь другое имя.
 

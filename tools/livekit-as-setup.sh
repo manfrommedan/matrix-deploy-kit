@@ -255,6 +255,11 @@ if data is None:
 
 changed = []
 
+key = "matrix_livekit_jwt_service_appservice_enabled"
+if data.get(key) is not False:
+    data[key] = False
+    changed.append("native MDAD LiveKit AS = false (legacy lk-as.yaml не дублируется)")
+
 if not uninstall:
     # 1) experimental_features_custom — merge (чужие флаги не трогаем)
     efc = data.get("matrix_synapse_experimental_features_custom")

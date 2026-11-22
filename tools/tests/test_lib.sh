@@ -138,3 +138,57 @@ test_vars_check_naming_rejects_removed_msc4222() {
     assert_eq "$rc" 1 "removed MSC4222 variable must fail strict check"
     assert_contains "$out" "state_after включён всегда"
 }
+
+test_vars_disable_native_livekit_as_replaces_true_for_legacy_registration() {
+    local file
+    file=$(mktemp)
+    printf '%s\n' \
+        'matrix_synapse_app_service_config_files:' \
+        '  - /data/lk-as.yaml' \
+        'matrix_livekit_jwt_service_appservice_enabled: true' >"$file"
+    vars_disable_native_livekit_as_for_legacy "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    assert_eq "$(sed -n 's/^matrix_livekit_jwt_service_appservice_enabled: //p' "$file")" "false" || {
+        rm -f "$file"
+        return 1
+    }
+    rm -f "$file"
+}
+
+test_vars_disable_native_livekit_as_adds_false_for_legacy_registration() {
+    local file
+    file=$(mktemp)
+    printf '%s\n' \
+        'matrix_synapse_app_service_config_files:' \
+        '  - /data/lk-as.yaml' >"$file"
+    vars_disable_native_livekit_as_for_legacy "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    assert_eq "$(sed -n 's/^matrix_livekit_jwt_service_appservice_enabled: //p' "$file")" "false" || {
+        rm -f "$file"
+        return 1
+    }
+    rm -f "$file"
+}
+
+test_vars_disable_native_livekit_as_preserves_native_only_config() {
+    local file before
+    file=$(mktemp)
+    printf '%s\n' \
+        'matrix_synapse_app_service_config_files:' \
+        '  - /matrix-livekit-jwt-service-registration.yaml' \
+        'matrix_livekit_jwt_service_appservice_enabled: true' >"$file"
+    before=$(cat "$file")
+    vars_disable_native_livekit_as_for_legacy "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    assert_eq "$(cat "$file")" "$before" || {
+        rm -f "$file"
+        return 1
+    }
+    rm -f "$file"
+}

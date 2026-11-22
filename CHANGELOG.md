@@ -4,6 +4,19 @@
 
 ### Fixed
 
+- **Ложные предупреждения healthcheck на MDAD.** Отсутствие Compose больше не
+  считается неполным развёртыванием, если Synapse запущен через systemd;
+  свежесть бэкапа проверяется также в штатном
+  `/var/matrix/postgres-backup/data/last`, а не только в каталоге `backup.sh`.
+  Добавлены end-to-end тесты обоих сценариев.
+- **Synapse 1.165 crash-loop после обновления MDAD в legacy AS-режиме.** Новый
+  MDAD автоматически добавляет собственную LiveKit registration с тем же
+  `io.element.msc4512.proxy_prefix: rtc/livekit`, что и kit'овская
+  `/data/lk-as.yaml`; Synapse отклоняет пересекающиеся prefix при старте.
+  Генератор, onboarding и installer теперь явно задают
+  `matrix_livekit_jwt_service_appservice_enabled: false`, а `update.sh`
+  исправляет существующие legacy-конфиги до `install-all`. Добавлены
+  регрессионные тесты для сохранения native-only конфигурации.
 - **502 "Unable to verify room membership" после обновления lk-jwt-service до 0.9.0.**
   В 0.9.0 standalone-эндпоинты (`/sfu/get`, `/get_token`) стали проверять
   membership через MSC4502 `is_joined`, а Synapse регистрирует этот роут только

@@ -118,6 +118,7 @@ echo ""
 
 # --- 1) валидация vars.yml ---
 header_text "1/5  Валидация vars.yml"
+vars_disable_native_livekit_as_for_legacy "$VARS_FILE"
 MISSING=0
 _check_var() {
     if grep -q "^$1:" "$VARS_FILE"; then
@@ -131,6 +132,7 @@ _check_var "matrix_synapse_experimental_features_custom"
 _check_var "matrix_synapse_app_service_config_files"
 _check_var "matrix_synapse_matrix_rtc_transports"
 _check_var "matrix_livekit_jwt_service_environment_variables_extension"
+_check_var "matrix_livekit_jwt_service_appservice_enabled"
 _check_var "livekit_server_path_prefix"
 
 # Флаги ВНУТРИ custom-блока: их отсутствие = 404 M_UNRECOGNIZED на MSC-эндпоинтах.
