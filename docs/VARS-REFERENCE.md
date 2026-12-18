@@ -372,9 +372,9 @@ livekit_server_configuration_extension_yaml: |
       - mime: video/vp8
 ```
 
-### ⚠️ AS-режим lk-jwt-service (MSC4512) — ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА
+### AS-режим lk-jwt-service (MSC4512)
 
-Новая схема выдачи токенов LiveKit через приложение Synapse (вместо прямого HTTP
+Обязательная с lk-jwt-service 0.11+ схема выдачи токенов через Synapse (вместо прямого HTTP
 к сервису). Чем отличается/лучше: membership-проверка (токен не отдаётся чужому),
 delayed-leave по webhook'ам (клиент не "застревает" в звонке при обрыве),
 федеративная модель (чужим HS — только restricted). **Старая схема

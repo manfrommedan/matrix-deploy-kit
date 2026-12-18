@@ -1,6 +1,11 @@
-# LiveKit JWT Service 0.7 + AS-режим (MSC4512) — инструкция
+# LiveKit JWT Service 0.11+ и AS-режим (MSC4512) — инструкция
 
-Референсы: Synapse v1.161.0, lk-jwt-service v0.7.0 (Rust, новая версия).
+Актуальная конфигурация для kit и MDAD 0.11+ описана в разделе 4: registration
+создаёт MDAD, а отдельный standalone-режим JWT Service больше не поддерживается.
+Разделы 0–3 сохранены как архив ручной настройки lk-jwt-service 0.7–0.10 и не
+применимы к 0.11+.
+
+Исторические референсы: Synapse v1.161.0, lk-jwt-service v0.7.0 (Rust).
 
 Подробности по исходникам:
 - `docs/upgrade.md` (Synapse v1.161.0): "Deprecation of `matrix_rtc.livekit_service_url`"

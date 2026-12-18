@@ -139,9 +139,9 @@ docker exec matrix-authentication-service \
 
 ---
 
-# AS-режим звонков (lk-jwt-service / MSC4512) — ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА
+# AS-режим звонков (lk-jwt-service / MSC4512)
 
-Новый (Matrix 2.0) способ выдачи LiveKit-токенов: jwt-сервис регистрируется на
+Стандартный для lk-jwt-service 0.11+ способ выдачи LiveKit-токенов: сервис регистрируется на
 homeserver как **application service**, клиент берёт токен через роут Synapse
 (`/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token`).
 
