@@ -145,17 +145,19 @@ docker exec matrix-authentication-service \
 homeserver как **application service**, клиент берёт токен через роут Synapse
 (`/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token`).
 
-Чем лучше старого способа (`livekit_service_url`):
-- сервер проверяет членство в комнате (`is_joined`) — токен не выдадут чужому;
-- `delayed-leave` по webhook'ам LiveKit — клиент не висит в звонке при обрыве;
-- федерация: пользователям с чужих серверов — только `restricted`-доступ;
-- `livekit_service_url` объявлен `deprecated` в Synapse 1.161 — старый путь
-  закроют в будущем.
+Отличия от старого способа (`livekit_service_url`):
+- запрос на токен проходит через homeserver, а членство в комнате проверяется
+  через MSC4502;
+- Application Service управляет delegated delayed leave events;
+- `livekit_service_url` объявлен `deprecated` в Synapse 1.161, но пока сохраняется
+  для совместимости со старыми клиентами.
 
-Минус: поддерживают только клиенты с MSC4512 (свежие Element Call / Element X).
-Старый путь **остаётся включённым параллельно** — старые клиенты живут на нём.
+AS-проксирование требует MSC4502/MSC4512 на стороне Synapse. Клиент использует
+stable `m.livekit` или unstable `livekit` с `url` из MSC4195. Более старые
+MSC4195-клиенты обращаются к JWT Service напрямую через `/sfu/get` и `/get_token`;
+для них сохраняется `livekit_service_url`.
 
-Требования: Synapse `v1.161+` и lk-jwt-service `0.11+` (версия управляется MDAD).
+Требования: Synapse `v1.167+` и lk-jwt-service `0.11+` (версия управляется MDAD).
 Детали и диагностика: [docs/LIVEKIT-AS-MODE-MSC4512.md](docs/LIVEKIT-AS-MODE-MSC4512.md).
 
 ## Три сценария включения
@@ -178,8 +180,8 @@ homeserver как **application service**, клиент берёт токен ч
 ## Откат (любой сценарий)
 
 ```bash
-bash tools/livekit-as-setup.sh --uninstall    # убирает блоки из vars.yml +
-                                              # registration + переустанавливает
+bash tools/livekit-as-setup.sh --uninstall    # отключает JWT Service через vars.yml
+                                              # и применяет конфигурацию
 ```
 
 `--uninstall` отключает JWT Service: в LiveKit 0.11+ нельзя выключить только
@@ -269,12 +271,13 @@ upstream MADA поменял имена переменных, будут вид�
 ## Бэкап
 
 При включённом в wizard бэкапе PostgreSQL MDAD ежедневно сохраняет дампы всех
-баз в `/var/matrix/postgres-backup/data/` (`last`, `daily`, `weekly`, `monthly`).
+баз в `<matrix_base_data_path>/postgres-backup/data/` (`last`, `daily`, `weekly`, `monthly`).
 
-Для дополнительного полного снимка с конфигами Synapse/MAS и signing keys:
+Для дополнительного полного снимка с конфигами Synapse/MAS и signing keys
+(путь ниже соответствует дефолту `/matrix`; при переопределении замени его):
 
 ```bash
-BACKUP_DIR=/var/matrix/backup MATRIX_DATA_PATH=/var/matrix \
+BACKUP_DIR=/matrix/backup MATRIX_DATA_PATH=/matrix \
   bash /root/matrix-deploy-kit/tools/backup.sh
 ```
 
@@ -298,7 +301,7 @@ BACKUP_DIR=/var/matrix/backup MATRIX_DATA_PATH=/var/matrix \
 - [`docs/DEPLOY-GUIDE.md`](docs/DEPLOY-GUIDE.md) - подробное пошаговое руководство
 - [`docs/PERF-TUNING.md`](docs/PERF-TUNING.md) - тюнинг Synapse / Postgres / LiveKit под нагрузку
 - [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) - частые проблемы (включая ntfy push)
-- [`docs/LIVEKIT-AS-MODE-MSC4512.md`](docs/LIVEKIT-AS-MODE-MSC4512.md) - AS-режим lk-jwt-service: чек-лист, MDAD-шпаргалка, откат
+- [`docs/LIVEKIT-AS-MODE-MSC4512.md`](docs/LIVEKIT-AS-MODE-MSC4512.md) - настройка, миграция и диагностика LiveKit AS
 - [`docs/VARS-REFERENCE.md`](docs/VARS-REFERENCE.md) - справочник по всем переменным `vars.yml`
 - [`docs/KNOWN-LIMITATIONS.md`](docs/KNOWN-LIMITATIONS.md) - что kit сознательно не покрывает (RAM-минимумы, media_store, мониторинг, multi-DC)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - как контрибьютить
@@ -312,7 +315,7 @@ BACKUP_DIR=/var/matrix/backup MATRIX_DATA_PATH=/var/matrix \
 
 - **Ubuntu 22.04+** или **Debian 12+**
 - **2 ГБ RAM** минимум, 4 ГБ рекомендуется (см. [KNOWN-LIMITATIONS](docs/KNOWN-LIMITATIONS.md))
-- ~10 ГБ диска под `/matrix` (растёт с нагрузкой и media_store)
+- ~10 ГБ диска под `matrix_base_data_path` (по умолчанию `/matrix`; растёт с нагрузкой и media_store)
 
 ## Открытые порты
 
