@@ -383,9 +383,8 @@ C-S роут `/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token`
 (Synapse проксирует в appservice), старые — напрямую HTTP как раньше.
 
 Wizard: ответь "y" на вопрос в секции 5 (Звонки → после портов LiveKit), затем
-после `just install-all` запусти `bash tools/install-livekit-as.sh`.
-Сервер уже развёрнут (wizard не прогонялся) — самодостаточный онбординг:
-`bash tools/livekit-as-setup.sh` (сам патчит vars.yml, ставит registration,
+выполни `just install-all`; MDAD сам создаст registration. Сервер уже развёрнут —
+самодостаточный онбординг: `bash tools/livekit-as-setup.sh` (патчит vars.yml,
 валидирует nginx, делает `just install-all` и smoke-проверки; откат — `--uninstall`).
 
 ```yaml
@@ -393,32 +392,20 @@ matrix_synapse_experimental_features_custom:
   msc4512_enabled: true
   msc4502_enabled: true   # is_joined-эндпоинт; без него jwt-service >= 0.9 → 502 на /sfu/get
 
-# Обязательно для этого legacy-варианта: новый MDAD иначе создаёт вторую
-# registration с тем же rtc/livekit prefix, и Synapse 1.165+ не стартует.
-matrix_livekit_jwt_service_appservice_enabled: false
-
-# AS-режим есть с 0.7; latest = mdad сам держит образ свежим
-# (ghcr :latest = 0.7.0 на сегодня; self-build на arm при latest чеканит main)
-matrix_livekit_jwt_service_version: latest
-
 # override целиком (default MDAD = только livekit_service_url → 2 записи)
 matrix_synapse_matrix_rtc_transports:
   - type: livekit
     url: "{{ livekit_server_websocket_public_url }}"    # == LIVEKIT_URL в env jwt-service
     livekit_service_url: "{{ matrix_livekit_jwt_service_public_url }}"
 
-matrix_synapse_app_service_config_files:
-  - /data/lk-as.yaml
-
-matrix_livekit_jwt_service_environment_variables_extension: |
-  LIVEKIT_AS_TOKEN=...32 random bytes...
-  LIVEKIT_HS_TOKEN=...32 random bytes...
-  LIVEKIT_HS_SERVER_NAME={{ matrix_domain }}
+# MDAD 0.11+ создаёт и подключает registration автоматически.
+matrix_livekit_jwt_service_appservice_registration_as_token: ...32 random bytes...
+matrix_livekit_jwt_service_appservice_registration_hs_token: ...32 random bytes...
 
 livekit_server_path_prefix: /livekit-server   # проектируем как Jinja-ссылку
 ```
 
-⚠️ Требования: Synapse v1.161+, lk-jwt-service 0.7+. Подробности и диагностика
+⚠️ Требования: Synapse v1.161+, lk-jwt-service 0.11+. Подробности и диагностика
 ошибок: `docs/LIVEKIT-AS-MODE-MSC4512.md`.
 
 ---

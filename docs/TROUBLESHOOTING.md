@@ -221,7 +221,7 @@ Synapse регистрирует этот роут только при `experime
 (`synapse/rest/client/room_membership.py`) — без флага он отвечает 404 `M_UNRECOGNIZED`,
 что jwt-service и превращает в 502.
 
-**Диагностика (с сервера, as_token из `/var/matrix/synapse/config/lk-as.yaml`):**
+**Диагностика (с сервера, as_token из `<data_path>/livekit-jwt-service/registration.yaml`):**
 ```bash
 curl -s -H "Authorization: Bearer $AS_TOKEN" \
   "https://matrix.<domain>/_matrix/client/unstable/io.element.msc4502/rooms/!x:<domain>/is_joined?mxid=@x:<domain>"
@@ -250,12 +250,16 @@ matrix_synapse_experimental_features_custom:
 Service, а старые версии kit при включённом AS-режиме используют отдельную
 `lk-as.yaml`. Synapse 1.165 запрещает одинаковый proxy prefix у двух registrations.
 
-**Решение:** оставить kit'овскую registration и выключить дублирующий native AS:
+**Решение:** оставить штатную registration MDAD. В `vars.yml` удали
+`matrix_livekit_jwt_service_appservice_enabled`, устаревший
+`matrix_livekit_jwt_service_version` и `/data/lk-as.yaml` из
+`matrix_synapse_app_service_config_files`. Токены из старой registration задай в:
 ```yaml
-matrix_livekit_jwt_service_appservice_enabled: false
+matrix_livekit_jwt_service_appservice_registration_as_token: ...
+matrix_livekit_jwt_service_appservice_registration_hs_token: ...
 ```
-Затем выполнить `just install-all` из каталога MDAD. Актуальный
-`tools/update.sh` делает это автоматически до применения обновления.
+Выполни `just install-all`, затем удали `<data_path>/synapse/config/lk-as.yaml`.
+Актуальный `tools/update.sh` переносит токены и удаляет legacy-настройки автоматически.
 
 ---
 

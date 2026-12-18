@@ -246,70 +246,42 @@ journalctl -u matrix-synapse 2>&1 | grep -iE "appservice|livekit" | tail
 
 ## 4. Шпаргалка при работе через MDAD-плейбука (matrix-docker-ansible-deploy)
 
-Если сервер развёрнут через MDAD (`setup-all`) — нужная версия уже в `matrix_synapse_version: v1.161.0`.
-Но **сам плейбук AS-режима не настраивает** (ни одного `msc4512` в MDAD master на момент проверки).
-Чистый способ добавить через `vars.yml`:
+Для MDAD с lk-jwt-service 0.11+ ручная registration из разделов выше не нужна:
+сервис всегда работает как Application Service, а роль создаёт и монтирует
+`livekit-jwt-service/registration.yaml` сама. В `vars.yml` достаточно:
 
 ```yaml
-# экспериментальные флаги (merge, чужие auto-флаги не трогаем)
 matrix_synapse_experimental_features_custom:
   msc4512_enabled: true
-  msc4502_enabled: true   # is_joined; без него jwt-service >= 0.9 → 502 на standalone-эндпоинтах
-  # msc4143_enabled НЕ нужен — MDAD включает его автоматически при ненулевых transports
-  # (roles/custom/matrix-synapse/main.yml: msc4143 = transports | length > 0)
+  msc4502_enabled: true
 
-# AS-режим есть с 0.7. latest — образ сам обновляется (ghcr :latest; self-build
-# на arm при latest чеканит main). Kit (wizard + livekit-as-setup.sh) ставит его сам.
-matrix_livekit_jwt_service_version: latest
+matrix_livekit_jwt_service_appservice_registration_as_token: ...
+matrix_livekit_jwt_service_appservice_registration_hs_token: ...
 
-# transports: ПОЛНЫЙ override (не _custom!) - MDAD-default даёт запись с ТОЛЬКО
-# livekit_service_url, добавив переход через custom получим ДВЕ livekit-записи.
-# url: берём Jinja-ссылкой на переменную, из которой MDAD выставляет LIVEKIT_URL
-# (group_vars:6694) - иначе при смене path-префикса они разъедутся (400 при get_token).
+# Полный override: MDAD-default содержит только livekit_service_url.
 matrix_synapse_matrix_rtc_transports:
   - type: livekit
     url: "{{ livekit_server_websocket_public_url }}"
     livekit_service_url: "{{ matrix_livekit_jwt_service_public_url }}"
-
-# registration-файл грузим с диска в контейнер синапсы (он уже там, /matrix/synapse/config/
-# mdad молча монтирует в /data)
-matrix_synapse_app_service_config_files:
-  - "/data/lk-as.yaml"
-
-# доп. env в контейнер jwt-service:
-matrix_livekit_jwt_service_environment_variables_extension: |
-  LIVEKIT_AS_TOKEN=...
-  LIVEKIT_HS_TOKEN=...
-  LIVEKIT_HS_SERVER_NAME=matrix.example.com
 ```
 
-⚠️ Ручные правки `/matrix/synapse/config/homeserver.yaml` после run-плейбука **затираются** —
-`homeserver.yaml.j2` регенерируется из шаблона, поэтому постоянные правки делаются через vars.
-
-⚠️ **Окно crash-loop при ручной установке**: Synapse на старте делает `open()` на
-каждый путь из `app_service_config_files` (`synapse/config/appservice.py:
-load_appservices`) — файла нет = ошибка конфигурации = ретраи до бесконечности.
-Поэтому `lk-as.yaml` надо положить в `${DATA_PATH}/synapse/config/` **до** первого
-`just install-all`. Kit закрывает окно сам: `deploy.sh` pre-seed'ит файл до
-install-all (шаг 6.A), `livekit-as-setup.sh` кладёт registration на шаге 4,
-install-all — на шаге 6.
+Старую `/data/lk-as.yaml` нужно убрать из
+`matrix_synapse_app_service_config_files`: одинаковый `rtc/livekit` prefix у двух
+registrations не даёт Synapse запуститься. `appservice_enabled` и ручной
+`matrix_livekit_jwt_service_version` в 0.11+ не используются.
 
 ### 4.1. Три сценария kit'а
 
 | Сценарий | Команда | Для кого |
 |----------|---------|----------|
 | С нуля через deploy | `bash deploy.sh --full --domain X`, в wizard ответить `y` на AS-режим | новый сервер целиком |
-| Пост-deploy (vars уже есть, AS не включался) | `bash deploy.sh --full --skip-ansible ...` + добавить блоки в vars (см. выше) + `just install-all` + `bash tools/install-livekit-as.sh` | уже развёрнутый wizard'ом |
+| Пост-deploy (vars уже есть, AS не включался) | Добавить блоки в vars (см. выше) + `just install-all`; проверка: `bash tools/install-livekit-as.sh` | уже развёрнутый wizard'ом |
 | Самодостаточный онбординг | `bash tools/livekit-as-setup.sh` (или `--dry-run` / `--uninstall`) | любой развёрнутый сервер, vars.yml не трогали руками |
 
-`livekit-as-setup.sh` делает merge vars.yml через PyYAML (идемпотентно, чужие
-значения не трогает), кладёт `lk-as.yaml` рядом с vars.yml (там хранятся токены)
-и в synapse config-dir, гоняет `just roles && just install-all` и живые
-smoke-проверки (federation/version, rtc/transports, MSC4512-прокси,
-`LIVEKIT_AS_TOKEN/HS_TOKEN` в env контейнера через `docker inspect Config.Env`).
-Если контейнер jwt-сервиса сидит на устаревшем env (`docker create` перечитывает
-env-file только при пересоздании, а conditional restart мог пройти мимо),
-скрипт рестартит сервис сам.
+`livekit-as-setup.sh` делает merge vars.yml через PyYAML, синхронизирует токены
+native registration, удаляет legacy `lk-as.yaml`, гоняет
+`just roles && just install-all` и живые smoke-проверки (federation/version,
+rtc/transports, MSC4512-прокси и MSC4502 is_joined).
 
 ---
 
@@ -324,12 +296,10 @@ bash tools/livekit-as-setup.sh --uninstall    # убирает блоки из v
 
 Вручную (MDAD-развёрнутый сервер):
 
-```bash
-# vars.yml: убрать строку в app_service_config_files, убрать "url" из transports,
-# убрать LIVEKIT_AS_TOKEN/LIVEKIT_HS_TOKEN/LIVEKIT_HS_SERVER_NAME из env-расширения,
-# убрать matrix_livekit_jwt_service_version: latest (возврат на mdad-default)
-rm /matrix/synapse/config/lk-as.yaml   # ${DATA_PATH}/synapse/config/, НЕ /etc
-just install-all                       # или systemctl restart matrix-synapse matrix-livekit-jwt-service
+```yaml
+# vars.yml
+matrix_livekit_jwt_service_enabled: false
 ```
 
-Звонки через `livekit_service_url` снова работают по-старому.
+Затем `just install-all`. В 0.11+ нельзя отключить только AS-режим и оставить
+standalone JWT Service, поэтому после отката звонки через LiveKit перестанут работать.

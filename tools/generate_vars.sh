@@ -858,7 +858,7 @@ if [[ "${SKIP_WIZARD:-false}" != "true" ]]; then
         info "  ${DIM}─${NC} минус: поддерживают только клиенты с MSC4512 (свежие Element Call / Element X)"
         info "           (остальные продолжают жить на legacy - он НЕ выключается)"
         echo ""
-        info "Требования: Synapse ${BOLD}v1.161+${NC}, lk-jwt-service ${BOLD}0.7+${NC} (master плейбука на сегодня)."
+        info "Требования: Synapse ${BOLD}v1.161+${NC}, lk-jwt-service ${BOLD}0.11+${NC} (версия управляется MDAD)."
         info "Детали и диагностика: docs/LIVEKIT-AS-MODE-MSC4512.md"
         echo ""
 
@@ -885,8 +885,7 @@ if [[ "${SKIP_WIZARD:-false}" != "true" ]]; then
 
             log "Application Service режим включён"
             info "  WS-path:  ${BOLD}${LIVEKIT_AS_WS_PATH}${NC}"
-            info "  Токены:   ${BOLD}сгенерированы (32 random bytes)${NC} - пойдут в vars.yml + lk-as.yaml"
-            warn "После install-all: ${BOLD}bash tools/install-livekit-as.sh${NC}"
+            info "  Токены:   ${BOLD}сгенерированы (32 random bytes)${NC} - пойдут в native registration MDAD"
         fi
     fi
 
@@ -2046,8 +2045,8 @@ if [[ "${LIVEKIT_AS_MODE:-false}" == true ]]; then
 # ⚠️  ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА: lk-jwt-service Application Service (MSC4512)
 # =============================================================================
 # Старый способ (livekit_service_url) ОСТАЁТСЯ включённым параллельно —
-# откат: убрать этот блок + lk-as.yaml и просто перезапустить install-all.
-# Требования: Synapse v1.161+, lk-jwt-service 0.7+ (master плейбука).
+# откат: bash tools/livekit-as-setup.sh --uninstall.
+# Требования: Synapse v1.161+, lk-jwt-service 0.11+ (версия управляется MDAD).
 # Детали: docs/LIVEKIT-AS-MODE-MSC4512.md
 
 # Флаг проксирования C-S → appservice (merge, остальные auto-флаги не трогаем)
@@ -2056,13 +2055,6 @@ if [[ "${LIVEKIT_AS_MODE:-false}" == true ]]; then
 matrix_synapse_experimental_features_custom:
   msc4512_enabled: true
   msc4502_enabled: true
-
-# В новых MDAD native AS включён автоматически и дублирует наш rtc/livekit prefix.
-matrix_livekit_jwt_service_appservice_enabled: false
-
-# AS-режим появился в 0.7; держим latest - mdad сам подтянет свежий образ
-# (ghcr :latest = 0.7.0 на сегодня; self-build на arm при latest чеканит main)
-matrix_livekit_jwt_service_version: latest
 
 # transports: override целиком, иначе MDAD-default создаст ДВЕ livekit-записи
 # (default имеет только livekit_service_url). Здесь - один объект с обоими полями.
@@ -2073,51 +2065,13 @@ matrix_synapse_matrix_rtc_transports:
     url: "{{ livekit_server_websocket_public_url }}"
     livekit_service_url: "{{ matrix_livekit_jwt_service_public_url }}"
 
-# Registration-файл хранится в ${DATA_PATH}/synapse/config/lk-as.yaml (HOST_DIR),
-# контейнер синапсы видит его как /data/lk-as.yaml (ro-монтаж config-dir).
-matrix_synapse_app_service_config_files:
-  - /data/lk-as.yaml
-
-# Токены в env jwt-контейнера (совпадают с lk-as.yaml - генерируются один раз wizard'ом)
-matrix_livekit_jwt_service_environment_variables_extension: |
-  LIVEKIT_AS_TOKEN=${LIVEKIT_AS_TOKEN}
-  LIVEKIT_HS_TOKEN=${LIVEKIT_HS_TOKEN}
-  LIVEKIT_HS_SERVER_NAME={{ matrix_domain }}
+# MDAD 0.11+ создаёт registration и монтирует её в Synapse автоматически.
+matrix_livekit_jwt_service_appservice_registration_as_token: ${LIVEKIT_AS_TOKEN}
+matrix_livekit_jwt_service_appservice_registration_hs_token: ${LIVEKIT_HS_TOKEN}
 
 # WS-путь SFU - управляет traefik/webhook_url автоматом (labels.j2, vars:8)
 livekit_server_path_prefix: ${LIVEKIT_AS_WS_PATH}
 VARSEOF
-
-    # Генерируем registration-файл рядом с vars.yml — его потом переносит install-скрипт
-    if [[ "$DRY_RUN" != true ]]; then
-        AS_FILE="$(dirname "$OUTPUT_FILE")/lk-as.yaml"
-        cat >"$AS_FILE" <<ASEOF
-# lk-jwt-service Application Service registration (MSC4512, MSC4502) - ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА
-# Генерировано: tools/generate_vars.sh
-id: "lk-jwt-service"
-as_token: "${LIVEKIT_AS_TOKEN}"
-hs_token: "${LIVEKIT_HS_TOKEN}"
-sender_localpart: "_lk_jwt_service"
-url: null    # event-traffic не требуется, но ключ обязателен
-
-namespaces:
-  users:
-    - exclusive: false
-      regex: ".*"        # покрыть всех юзеров (is_joined проверка)
-
-# Скоуп: URN должен быть с io.element.msc4502: ВНУТРИ - simple-версия без него
-# кладёт Synapse при старте ("Unknown application service scope", appservice/__init__.py:71)
-io.element.msc4502.scopes:
-  - "urn:matrix:client:io.element.msc4502:rooms:is_joined"
-
-# Только namespace'ные ключи — НЕ namespac'ные proxy_prefix/proxy_url Synapse v1.161
-# игнорирует (appservice.py:233-241)
-io.element.msc4512.proxy_prefix: "rtc/livekit"
-io.element.msc4512.proxy_url: "http://matrix-livekit-jwt-service:8080"
-ASEOF
-        chmod 600 "$AS_FILE"
-        log "registration-файл: ${BOLD}${AS_FILE}${NC}"
-    fi
 fi
 
 # -----------------------------------------------------------------------------
@@ -3011,13 +2965,8 @@ if [[ "$DRY_RUN" != true ]]; then
     fi
     if [[ "${LIVEKIT_AS_MODE:-false}" == true ]]; then
         echo ""
-        echo -e "    ${BOLD}${YELLOW}ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА (MSC4512):${NC} после install-all:"
-        echo "         bash tools/install-livekit-as.sh"
-        echo "       (установит lk-as.yaml в ${DATA_PATH}/synapse/config, провалидит nginx,"
-        echo "        сверит токены и перезапустит synapse)"
-        echo ""
-        echo -e "    Откат AS-режима: remove блок 'ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА' из vars.yml"
-        echo "       + rm ${DATA_PATH}/synapse/config/lk-as.yaml, потом опять install-all"
+        echo "    LiveKit AS-режим: registration создаст MDAD во время install-all."
+        echo "    Откат: bash tools/livekit-as-setup.sh --uninstall"
     fi
 
     echo ""

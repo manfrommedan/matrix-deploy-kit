@@ -139,54 +139,136 @@ test_vars_check_naming_rejects_removed_msc4222() {
     assert_contains "$out" "state_after включён всегда"
 }
 
-test_vars_disable_native_livekit_as_replaces_true_for_legacy_registration() {
+test_vars_remove_obsolete_livekit_jwt_settings_removes_v011_overrides_for_legacy_registration() {
     local file
     file=$(mktemp)
     printf '%s\n' \
         'matrix_synapse_app_service_config_files:' \
         '  - /data/lk-as.yaml' \
-        'matrix_livekit_jwt_service_appservice_enabled: true' >"$file"
-    vars_disable_native_livekit_as_for_legacy "$file" || {
+        'matrix_livekit_jwt_service_appservice_enabled: false' \
+        'matrix_livekit_jwt_service_version: latest' \
+        'matrix_livekit_jwt_service_container_healthcheck_enabled: false' \
+        'matrix_livekit_jwt_service_environment_variables_extension: |' \
+        '  LIVEKIT_AS_TOKEN=as-token' \
+        '  LIVEKIT_HS_TOKEN=hs-token' \
+        '  LIVEKIT_HS_SERVER_NAME={{ matrix_domain }}' \
+        'matrix_rtc_enabled: true' >"$file"
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
         rm -f "$file"
         return 1
     }
-    assert_eq "$(sed -n 's/^matrix_livekit_jwt_service_appservice_enabled: //p' "$file")" "false" || {
+    assert_eq "$(cat "$file")" 'matrix_livekit_jwt_service_environment_variables_extension: |
+  LIVEKIT_AS_TOKEN=as-token
+  LIVEKIT_HS_TOKEN=hs-token
+  LIVEKIT_HS_SERVER_NAME={{ matrix_domain }}
+matrix_rtc_enabled: true
+matrix_livekit_jwt_service_appservice_registration_as_token: as-token
+matrix_livekit_jwt_service_appservice_registration_hs_token: hs-token' || {
         rm -f "$file"
         return 1
     }
     rm -f "$file"
 }
 
-test_vars_disable_native_livekit_as_adds_false_for_legacy_registration() {
+test_vars_remove_obsolete_livekit_jwt_settings_removes_v011_overrides_for_native_registration() {
     local file
     file=$(mktemp)
     printf '%s\n' \
         'matrix_synapse_app_service_config_files:' \
-        '  - /data/lk-as.yaml' >"$file"
-    vars_disable_native_livekit_as_for_legacy "$file" || {
+        '  - /matrix-livekit-jwt-service-registration.yaml' \
+        'matrix_livekit_jwt_service_appservice_enabled: true' \
+        'matrix_livekit_jwt_service_version: 0.10.0' \
+        'matrix_livekit_jwt_service_container_healthcheck_enabled: false' \
+        'matrix_rtc_enabled: true' >"$file"
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
         rm -f "$file"
         return 1
     }
-    assert_eq "$(sed -n 's/^matrix_livekit_jwt_service_appservice_enabled: //p' "$file")" "false" || {
+    assert_eq "$(cat "$file")" 'matrix_synapse_app_service_config_files:
+  - /matrix-livekit-jwt-service-registration.yaml
+matrix_rtc_enabled: true' || {
         rm -f "$file"
         return 1
     }
     rm -f "$file"
 }
 
-test_vars_disable_native_livekit_as_preserves_native_only_config() {
-    local file before
+test_vars_remove_obsolete_livekit_jwt_settings_supports_quoted_legacy_registration() {
+    local file
     file=$(mktemp)
     printf '%s\n' \
         'matrix_synapse_app_service_config_files:' \
-        '  - /matrix-livekit-jwt-service-registration.yaml' \
-        'matrix_livekit_jwt_service_appservice_enabled: true' >"$file"
-    before=$(cat "$file")
-    vars_disable_native_livekit_as_for_legacy "$file" || {
+        '  - "/data/lk-as.yaml"' \
+        '  - "/data/other.yaml"' \
+        'matrix_livekit_jwt_service_environment_variables_extension: |' \
+        '  LIVEKIT_AS_TOKEN=as-token' \
+        '  LIVEKIT_HS_TOKEN=hs-token' >"$file"
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
         rm -f "$file"
         return 1
     }
-    assert_eq "$(cat "$file")" "$before" || {
+    assert_eq "$(cat "$file")" 'matrix_synapse_app_service_config_files:
+  - "/data/other.yaml"
+matrix_livekit_jwt_service_environment_variables_extension: |
+  LIVEKIT_AS_TOKEN=as-token
+  LIVEKIT_HS_TOKEN=hs-token
+matrix_livekit_jwt_service_appservice_registration_as_token: as-token
+matrix_livekit_jwt_service_appservice_registration_hs_token: hs-token' || {
+        rm -f "$file"
+        return 1
+    }
+    rm -f "$file"
+}
+
+test_vars_remove_obsolete_livekit_jwt_settings_supports_flow_style_registration_list() {
+    local file
+    file=$(mktemp)
+    printf '%s\n' \
+        'matrix_synapse_app_service_config_files: ["/data/lk-as.yaml", "/data/other.yaml"]' \
+        'matrix_livekit_jwt_service_environment_variables_extension: |' \
+        '  LIVEKIT_AS_TOKEN=as-token' \
+        '  LIVEKIT_HS_TOKEN=hs-token' >"$file"
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    assert_eq "$(cat "$file")" 'matrix_synapse_app_service_config_files: [/data/other.yaml]
+matrix_livekit_jwt_service_environment_variables_extension: |
+  LIVEKIT_AS_TOKEN=as-token
+  LIVEKIT_HS_TOKEN=hs-token
+matrix_livekit_jwt_service_appservice_registration_as_token: as-token
+matrix_livekit_jwt_service_appservice_registration_hs_token: hs-token' || {
+        rm -f "$file"
+        return 1
+    }
+    rm -f "$file"
+}
+
+test_vars_remove_obsolete_livekit_jwt_settings_supports_inline_comment() {
+    local file
+    file=$(mktemp)
+    printf '%s\n' \
+        'matrix_synapse_app_service_config_files:' \
+        '  - /data/lk-as.yaml # legacy LiveKit AS' \
+        '  - /data/other.yaml' \
+        'matrix_livekit_jwt_service_environment_variables_extension: |' \
+        '  LIVEKIT_AS_TOKEN=as-token' \
+        '  LIVEKIT_HS_TOKEN=hs-token' >"$file"
+    vars_remove_obsolete_livekit_jwt_settings "$file" || {
+        rm -f "$file"
+        return 1
+    }
+    assert_eq "$(cat "$file")" 'matrix_synapse_app_service_config_files:
+  - /data/other.yaml
+matrix_livekit_jwt_service_environment_variables_extension: |
+  LIVEKIT_AS_TOKEN=as-token
+  LIVEKIT_HS_TOKEN=hs-token
+matrix_livekit_jwt_service_appservice_registration_as_token: as-token
+matrix_livekit_jwt_service_appservice_registration_hs_token: hs-token' || {
         rm -f "$file"
         return 1
     }

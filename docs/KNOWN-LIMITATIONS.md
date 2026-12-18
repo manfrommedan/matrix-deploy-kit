@@ -66,44 +66,22 @@ homeserver = ручная работа.
 Element Web (~50+) - в MADA defaults; если нужна тонкая настройка - правьте
 `inventory/host_vars/matrix.<domain>/vars.yml` руками.
 
-### 10. AS-режим lk-jwt-service (MSC4512) — ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА
-Wizard умеет включить application-service способ выдачи LiveKit-токенов
-(секция 5, после портов LiveKit). **Статус: экспериментальный / непроверенный** —
-используйте осторожно и держите под рукой откат. Сценарии включения:
-- через wizard `generate_vars.sh` (флаг AS-режима) + `deploy.sh --full`
-  (pre-seed'ит `lk-as.yaml` до `just install-all` и догоняет 6.5-хуком) или
-  вручную: `bash tools/install-livekit-as.sh`;
-- на уже развёрнутый сервер: `bash tools/livekit-as-setup.sh` (сам добавляет
-  блоки в vars.yml через PyYAML-merge, вписывает registration и применяет).
+### 10. AS-режим lk-jwt-service (MSC4512)
+Wizard включает application-service способ выдачи LiveKit-токенов в секции 5.
+MDAD 0.11+ создаёт registration сам; `deploy.sh --full` применяет её вместе с
+остальной конфигурацией. На уже развёрнутом сервере используй
+`bash tools/livekit-as-setup.sh`.
 
 Limitations:
-- Требует Synapse v1.161+ и lk-jwt-service 0.7+ (kit пинит
-  `matrix_livekit_jwt_service_version: latest`).
-- **Окно crash-loop**: `app_service_config_files: [/data/lk-as.yaml]` пишется
-  wizard'ом до install-all, а Synapse на старте делает `open()` на каждый путь
-  (synapse/config/appservice.py: `load_appservices`) — файла нет = ошибка
-  конфига = ретраи. В normal-потоке deploy.sh окно закрыто pre-seed'ом
-  (6.A), в `livekit-as-setup.sh` файлом до install-all (шаг 4). Если ставишь
-  блоки в vars.yml вручную — положи `lk-as.yaml` САМ ДО install-all.
-- Старый способ (livekit_service_url) **остаётся включённым** параллельно,
-  но старые клиенты (до поддержки MSC4512) продолжают ходить напрямую в
-  jwt-service — держите JWT-сервис и его TLS/автентификацию рабочими,
-  полагаясь только на AS.
+- Требуются Synapse v1.161+ и lk-jwt-service 0.11+.
+- В 0.11+ AS-режим обязателен: отдельный `appservice_enabled` удалён из MDAD.
+  `update.sh` переносит токены старой `lk-as.yaml` в native registration.
+- Старые клиенты продолжают использовать `livekit_service_url`, пока JWT-сервис
+  включён; новые проходят через Synapse и MSC4512.
 - **Логи matrix-контейнеров — только через journalctl**: во всех MDAD-unit'ах
-  стоит `--log-driver=none` (stdout контейнера сбрасывается в null), поэтому
-  `docker logs matrix-*` не работает. Читай логи через
-  `journalctl -fu <service>` (docker стартует с `--attach`, stdout попадает
-  в journald) или `docker inspect`.
-- **Устаревший env в контейнере**: `docker create` читает `--env-file`
-  только при пересоздании контейнера. MDAD решает, рестартовать ли сервис,
-  по изменению unit-файла; если поменялся только env-file (без unit), условный
-  restart мог пропустить — контейнер останется со старым env (в AS-режиме
-  это 'vars говорит да, контейнер нет'). `livekit-as-setup.sh` детектирует
-  такое расхождение и рестартит намеренно; при ручном flow сделай
-  `systemctl restart matrix-livekit-jwt-service`.
-- Откат: `bash tools/livekit-as-setup.sh --uninstall` (убирает блоки из
-  vars.yml + registration и переустанавливает) либо вручную: убрать блок из
-  vars.yml + `rm <data_path>/synapse/config/lk-as.yaml` + опять `just install-all`.
+  стоит `--log-driver=none`, поэтому `docker logs matrix-*` не работает.
+- Откат `bash tools/livekit-as-setup.sh --uninstall` отключает JWT Service,
+  поэтому звонки через LiveKit также перестанут работать.
 - SMTP/webhook-интеграция delayed-leave требует доп. настройки webhook в LiveKit
   config (см. `docs/LIVEKIT-AS-MODE-MSC4512.md`, раздел 2.6).
 

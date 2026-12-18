@@ -17,7 +17,7 @@
 #   gen_dynamic_port [min] [max] [used] - случайный свободный порт
 #   vars_check_naming <vars.yml> [--strict] - отлов переменных,
 #       переименованных апстримом плейбука (и опечаток во флагах бриджей)
-#   vars_disable_native_livekit_as_for_legacy <vars.yml> - запрет дубля AS
+#   vars_remove_obsolete_livekit_jwt_settings <vars.yml> - миграция на LiveKit JWT 0.11+
 # =============================================================================
 
 # Не делать set -u здесь, чтобы скрипт мог подключаться с ужесточённым режимом.
@@ -169,16 +169,80 @@ vars_check_naming() {
     return 0
 }
 
-# MDAD теперь сам включает LiveKit AS; старая lk-as.yaml с тем же proxy_prefix
-# несовместима с ним и роняет Synapse 1.165+ при загрузке registrations.
-vars_disable_native_livekit_as_for_legacy() {
+# LiveKit JWT Service 0.11+ всегда работает как Application Service.
+# Переносим legacy registration в настройки MDAD и удаляем устаревшие overrides.
+vars_remove_obsolete_livekit_jwt_settings() {
     local file="$1"
     [[ -f "$file" ]] || return 0
-    grep -qE '^[[:space:]]*-[[:space:]]*/data/lk-as\.yaml[[:space:]]*$' "$file" || return 0
 
-    if grep -q '^matrix_livekit_jwt_service_appservice_enabled:' "$file"; then
-        sed -i 's/^matrix_livekit_jwt_service_appservice_enabled:.*/matrix_livekit_jwt_service_appservice_enabled: false/' "$file"
-    else
-        printf '\n# Legacy /data/lk-as.yaml и нативный MDAD AS взаимоисключающи.\nmatrix_livekit_jwt_service_appservice_enabled: false\n' >>"$file"
+    local legacy_registration=false
+    local flow_registration=false
+    local as_token="" hs_token=""
+    if grep -qE "^[[:space:]]*-[[:space:]]*['\"]?/data/lk-as\.yaml['\"]?([[:space:]]+#.*)?[[:space:]]*$" "$file" ||
+        grep -qE '^matrix_synapse_app_service_config_files:[[:space:]]*\[.*/data/lk-as\.yaml' "$file"; then
+        legacy_registration=true
+        if grep -qE '^matrix_synapse_app_service_config_files:[[:space:]]*\[' "$file"; then
+            flow_registration=true
+        fi
+        as_token="$(sed -n 's/^[[:space:]]*LIVEKIT_AS_TOKEN=\([^[:space:]]*\).*/\1/p' "$file" | head -1)"
+        hs_token="$(sed -n 's/^[[:space:]]*LIVEKIT_HS_TOKEN=\([^[:space:]]*\).*/\1/p' "$file" | head -1)"
+        if [[ -z "$as_token" || -z "$hs_token" ]] && [[ -f "$(dirname "$file")/lk-as.yaml" ]]; then
+            as_token="$(awk -F'"' '/^as_token:/ {print $2; exit}' "$(dirname "$file")/lk-as.yaml")"
+            hs_token="$(awk -F'"' '/^hs_token:/ {print $2; exit}' "$(dirname "$file")/lk-as.yaml")"
+        fi
+        if [[ -z "$as_token" || -z "$hs_token" ]]; then
+            err "Не удалось перенести токены из legacy lk-as.yaml в ${file}"
+            return 1
+        fi
+    fi
+
+    if [[ "$flow_registration" == true ]]; then
+        VARS_FILE="$file" python3 <<'PY'
+import os
+import yaml
+
+path = os.environ["VARS_FILE"]
+key = "matrix_synapse_app_service_config_files:"
+with open(path, encoding="utf-8") as f:
+    lines = f.readlines()
+for index, line in enumerate(lines):
+    if not line.startswith(key) or "[" not in line:
+        continue
+    values = yaml.safe_load(line.split(":", 1)[1]) or []
+    values = [value for value in values if value != "/data/lk-as.yaml"]
+    if values:
+        rendered = yaml.safe_dump(values, default_flow_style=True).strip()
+        lines[index] = f"{key} {rendered}\n"
+    else:
+        lines[index] = ""
+with open(path, "w", encoding="utf-8") as f:
+    f.writelines(lines)
+PY
+    fi
+
+    sed -i -E \
+        -e '/^matrix_livekit_jwt_service_appservice_enabled:/d' \
+        -e '/^matrix_livekit_jwt_service_version:/d' \
+        -e '/^matrix_livekit_jwt_service_container_healthcheck_enabled:[[:space:]]*false[[:space:]]*$/d' \
+        -e "/^[[:space:]]*-[[:space:]]*['\"]?\/data\/lk-as\.yaml['\"]?([[:space:]]+#.*)?[[:space:]]*$/d" \
+        "$file"
+
+    if [[ "$legacy_registration" == true ]]; then
+        local entries
+        entries="$(awk '
+            /^matrix_synapse_app_service_config_files:/ { in_list = 1; next }
+            in_list && /^[^[:space:]#]/ { in_list = 0 }
+            in_list && /^[[:space:]]*-[[:space:]]*/ { count++ }
+            END { print count + 0 }
+        ' "$file")"
+        if [[ "$entries" == "0" ]]; then
+            sed -i '/^matrix_synapse_app_service_config_files:[[:space:]]*$/d' "$file"
+        fi
+        if ! grep -q '^matrix_livekit_jwt_service_appservice_registration_as_token:' "$file"; then
+            printf 'matrix_livekit_jwt_service_appservice_registration_as_token: %s\n' "$as_token" >>"$file"
+        fi
+        if ! grep -q '^matrix_livekit_jwt_service_appservice_registration_hs_token:' "$file"; then
+            printf 'matrix_livekit_jwt_service_appservice_registration_hs_token: %s\n' "$hs_token" >>"$file"
+        fi
     fi
 }

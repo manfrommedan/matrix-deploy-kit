@@ -5,9 +5,8 @@
 #
 # Для УЖЕ РАЗВЁРНУТОГО сервера (без wizard'а generate_vars.sh): скрипт сам
 # добавляет недостающие блоки в vars.yml (идемпотентно, PyYAML-merge),
-# генерирует/синхронизирует токены + lk-as.yaml, ставит registration в
-# synapse-конфиг, валидирует nginx, применяет через just install-all
-# и гоняет живые smoke-проверки.
+# синхронизирует токены native registration MDAD, удаляет legacy lk-as.yaml,
+# валидирует nginx, применяет через just install-all и гоняет smoke-проверки.
 #
 # ⚠️  ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА - используй осторожно. Legacy-путь
 # (livekit_service_url) не трогается; откат: --uninstall.
@@ -33,7 +32,7 @@
 #                       (root не нужен)
 #   -y                  не переспрашивать
 #
-# Требования: Synapse v1.161+, lk-jwt-service 0.7+, python3+PyYAML, just, curl.
+# Требования: Synapse v1.161+, lk-jwt-service 0.11+, python3+PyYAML, just, curl.
 # =============================================================================
 
 set -euo pipefail
@@ -206,17 +205,20 @@ fi
 
 # === 2. Токены ===
 header_text "2/6  Токены (as_token/hs_token)"
-AS_TOKEN_FILE=""
-HS_TOKEN_FILE=""
-if [[ -f "$AS_FILE" ]]; then
+AS_TOKEN_FILE="$(awk '/^matrix_livekit_jwt_service_appservice_registration_as_token:/ {sub(/^matrix_livekit_jwt_service_appservice_registration_as_token:[[:space:]]*/,""); gsub(/^["'"'"']|["'"'"']$/,""); print; exit}' "$VARS_FILE")"
+HS_TOKEN_FILE="$(awk '/^matrix_livekit_jwt_service_appservice_registration_hs_token:/ {sub(/^matrix_livekit_jwt_service_appservice_registration_hs_token:[[:space:]]*/,""); gsub(/^["'"'"']|["'"'"']$/,""); print; exit}' "$VARS_FILE")"
+if [[ -z "$AS_TOKEN_FILE" || -z "$HS_TOKEN_FILE" ]] && [[ -f "$AS_FILE" ]]; then
     AS_TOKEN_FILE="$(awk -F'"' '/^as_token:/ {print $2; exit}' "$AS_FILE")"
     HS_TOKEN_FILE="$(awk -F'"' '/^hs_token:/ {print $2; exit}' "$AS_FILE")"
-    [[ -n "$AS_TOKEN_FILE" && -n "$HS_TOKEN_FILE" ]] || die "lk-as.yaml найден, но as_token/hs_token не читаются: $AS_FILE"
-    ok "использую токены из существующего $AS_FILE"
-else
+fi
+if [[ -z "$AS_TOKEN_FILE" && -z "$HS_TOKEN_FILE" ]]; then
     AS_TOKEN_FILE="$(openssl rand -hex 32)"
     HS_TOKEN_FILE="$(openssl rand -hex 32)"
-    log "сгенерированы новые токены (lk-as.yaml будет создан)"
+    log "сгенерированы новые токены для native registration MDAD"
+elif [[ -z "$AS_TOKEN_FILE" || -z "$HS_TOKEN_FILE" ]]; then
+    die "Не удалось прочитать оба LiveKit AS-токена"
+else
+    ok "использую существующие LiveKit AS-токены"
 fi
 
 # === 3. Merge vars.yml ===
@@ -255,10 +257,57 @@ if data is None:
 
 changed = []
 
-key = "matrix_livekit_jwt_service_appservice_enabled"
-if data.get(key) is not False:
-    data[key] = False
-    changed.append("native MDAD LiveKit AS = false (legacy lk-as.yaml не дублируется)")
+for key in (
+    "matrix_livekit_jwt_service_appservice_enabled",
+    "matrix_livekit_jwt_service_version",
+):
+    if key in data:
+        del data[key]
+        changed.append(f"{key}: удалён устаревший override (LiveKit JWT Service 0.11+)")
+
+key = "matrix_livekit_jwt_service_container_healthcheck_enabled"
+if data.get(key) is False:
+    del data[key]
+    changed.append(f"{key}: удалён отключённый healthcheck")
+
+key = "matrix_synapse_app_service_config_files"
+files_ = data.get(key)
+if isinstance(files_, list) and AS_PATH_IN_CONTAINER in files_:
+    files_ = [f for f in files_ if f != AS_PATH_IN_CONTAINER]
+    changed.append("app_service_config_files: убрана legacy /data/lk-as.yaml")
+    if files_:
+        data[key] = files_
+    else:
+        del data[key]
+
+key = "matrix_livekit_jwt_service_enabled"
+if uninstall:
+    if data.get(key) is not False:
+        data[key] = False
+        changed.append("matrix_livekit_jwt_service_enabled = false (откат AS-режима)")
+elif data.get(key) is False:
+    del data[key]
+    changed.append("matrix_livekit_jwt_service_enabled: возвращён MDAD-default")
+
+for key, value in (
+    ("matrix_livekit_jwt_service_appservice_registration_as_token", as_tok),
+    ("matrix_livekit_jwt_service_appservice_registration_hs_token", hs_tok),
+):
+    if uninstall:
+        if key in data:
+            del data[key]
+            changed.append(f"{key}: удалён")
+    elif data.get(key) != value:
+        data[key] = value
+        changed.append(f"{key}: синхронизирован с native registration")
+
+key = "matrix_livekit_jwt_service_environment_variables_extension"
+ext = data.get(key) or ""
+before = [l for l in ext.splitlines() if l.strip()]
+kept = [l for l in before if not any(l.lstrip().startswith(p + "=") for p in AS_ENV_KEYS)]
+if len(kept) != len(before):
+    changed.append("env-expand jwt: убраны legacy AS-строки")
+    data[key] = ("\n".join(kept) + "\n") if kept else ""
 
 if not uninstall:
     # 1) experimental_features_custom — merge (чужие флаги не трогаем)
@@ -276,16 +325,6 @@ if not uninstall:
         efc["msc4502_enabled"] = True
         changed.append("experimental_features_custom.msc4502_enabled = true")
     data["matrix_synapse_experimental_features_custom"] = efc
-
-    # 2) версия jwt-сервиса — AS-режим есть с 0.7; держим latest
-    #    (mdad: image tag :latest на ghcr; self-build на arm чеканет main)
-    key = "matrix_livekit_jwt_service_version"
-    cur = data.get(key)
-    if cur != "latest":
-        if cur is not None:
-            print(f"WARN: {key} = {cur} - перезаписываю latest (AS-режим нужен с 0.7)", file=sys.stderr)
-        changed.append(f"{key}: {cur if cur is not None else 'нет (mdad-default)'} -> latest")
-        data[key] = "latest"
 
     # 3) transports — upsert livekit-записи (чужие записи не трогаем).
     #    Переопределяем ВЕСЬ список, а не _custom: у MDAD список = default+auto+custom,
@@ -321,36 +360,7 @@ if not uninstall:
               "после merge будет ДВЕ livekit-записи (первая победит). Убери её из custom.", file=sys.stderr)
     data[key] = transports
 
-    # 4) app_service_config_files — upsert пути
-    key = "matrix_synapse_app_service_config_files"
-    files_ = data.get(key)
-    if not isinstance(files_, list):
-        files_ = [AS_PATH_IN_CONTAINER]
-        changed.append("app_service_config_files: создан")
-    elif AS_PATH_IN_CONTAINER not in files_:
-        files_.append(AS_PATH_IN_CONTAINER)
-        changed.append("app_service_config_files: добавлен /data/lk-as.yaml")
-    data[key] = files_
-
-    # 5) env jwt-сервиса — пересобираем, чужие строки сохраняем
-    ext = data.get("matrix_livekit_jwt_service_environment_variables_extension") or ""
-    kept = [l for l in ext.splitlines() if l.strip() and not next((p for p in AS_ENV_KEYS if l.lstrip().startswith(p + "=")), None)]
-    kept.append(f"LIVEKIT_AS_TOKEN={as_tok}")
-    kept.append(f"LIVEKIT_HS_TOKEN={hs_tok}")
-    kept.append("LIVEKIT_HS_SERVER_NAME={{ matrix_domain }}")
-    new_ext = "\n".join(kept) + "\n"
-    if ext != new_ext:
-        data["matrix_livekit_jwt_service_environment_variables_extension"] = new_ext
-        changed.append("env-expand jwt: LIVEKIT_AS/HS_TOKEN + HS_SERVER_NAME")
-    # Ловушка require_matching_lk_url: ручной LIVEKIT_URL в env сверяется
-    # побуквенно c transports[].url - любое расхождение = 400 M_INVALID_PARAM
-    for l in ext.splitlines():
-        if l.strip().startswith("LIVEKIT_URL="):
-            print("WARN: в env есть LIVEKIT_URL - он должен побуквенно совпадать с transports[].url "
-                  "(тот же публичный wss и path), иначе звонки будут падать с 400", file=sys.stderr)
-            break
-
-    # 6) path prefix
+    # 4) path prefix
     key = "livekit_server_path_prefix"
     if ws:
         if data.get(key) != ws:
@@ -382,32 +392,9 @@ else:
             else:
                 del data[key]
 
-    key = "matrix_synapse_app_service_config_files"
-    files_ = data.get(key)
-    if isinstance(files_, list) and AS_PATH_IN_CONTAINER in files_:
-        files_ = [f for f in files_ if f != AS_PATH_IN_CONTAINER]
-        changed.append("app_service_config_files: убран /data/lk-as.yaml")
-        if files_:
-            data[key] = files_
-        else:
-            del data[key]
-
-    key = "matrix_livekit_jwt_service_environment_variables_extension"
-    ext = data.get(key) or ""
-    before = [l for l in ext.splitlines() if l.strip()]
-    kept = [l for l in before if not any(l.lstrip().startswith(p + "=") for p in AS_ENV_KEYS)]
-    if len(kept) != len(before):
-        changed.append("env-expand jwt: убраны AS-строки")
-        data[key] = ("\n".join(kept) + "\n") if kept else ""
-
     if "livekit_server_path_prefix" in data and data["livekit_server_path_prefix"] != "/livekit-server":
         del data["livekit_server_path_prefix"]
         changed.append("livekit_server_path_prefix: убран (MDAD-default вернётся)")
-
-    key = "matrix_livekit_jwt_service_version"
-    if data.get(key) == "latest":
-        del data[key]
-        changed.append("matrix_livekit_jwt_service_version: убран latest (MDAD-default вернётся)")
 
 if changed:
     # safe_dump перекраивает формат (комментарии vars.yml теряются - файл генерируемый)
@@ -426,57 +413,16 @@ PYEOF
 fi
 [[ -n "$DRAFT" ]] && rm -f "$DRAFT"
 
-# === 4. Registration-файл ===
-if [[ "$UNINSTALL" == false ]]; then
-    header_text "4/6  lk-as.yaml (registration)"
-    if [[ "$DRY_RUN" == true ]]; then
-        info "[DRY] запись: ${AS_FILE}"
-        info "[DRY] установка: ${SYNAPSE_CFG_DIR}/lk-as.yaml (mode 640)"
-    else
-        cat >"$AS_FILE" <<ASEOF
-# lk-jwt-service Application Service registration (MSC4512, MSC4502)
-# Управляется: tools/livekit-as-setup.sh (токены не меняй руками)
-#
-# Скоуп - c io.element.msc4502: ВНУТРИ URN (simple-версия роняет Synapse:
-# "Unknown application service scope", appservice/__init__.py:71).
-# proxy_* - namespace-ключи (простые proxy_prefix/proxy_url в v1.161 игнорирует).
-id: "lk-jwt-service"
-as_token: "${AS_TOKEN_FILE}"
-hs_token: "${HS_TOKEN_FILE}"
-sender_localpart: "_lk_jwt_service"
-url: null    # event-traffic не нужен, но ключ обязателен
-
-namespaces:
-  users:
-    - exclusive: false
-      regex: ".*"        # покрыть всех (нужна is_joined проверка)
-
-io.element.msc4502.scopes:
-  - "urn:matrix:client:io.element.msc4502:rooms:is_joined"
-
-io.element.msc4512.proxy_prefix: "rtc/livekit"
-io.element.msc4512.proxy_url: "http://matrix-livekit-jwt-service:8080"
-ASEOF
-        chmod 600 "$AS_FILE"
-        ok "записан: ${AS_FILE}"
-
-        mkdir -p "$SYNAPSE_CFG_DIR"
-        # Владелец = host-юзер MDAD (matrix_user_name, дефолт "matrix"),
-        # которому принадлежат конфиг-файлы. Не matrix-synapse (такого host-юзера по умолчанию нет).
-        OWNER="$(stat -c %U "${SYNAPSE_CFG_DIR}/homeserver.yaml" 2>/dev/null || echo matrix)"
-        GROUP="$(stat -c %G "${SYNAPSE_CFG_DIR}/homeserver.yaml" 2>/dev/null || echo matrix)"
-        install -m 640 -o "$OWNER" -g "$GROUP" "$AS_FILE" "${SYNAPSE_CFG_DIR}/lk-as.yaml"
-        ok "установлен: ${SYNAPSE_CFG_DIR}/lk-as.yaml (640, ${OWNER}:${GROUP})"
-    fi
+# === 4. Legacy registration ===
+header_text "4/6  Legacy registration"
+if [[ -f "${SYNAPSE_CFG_DIR}/lk-as.yaml" ]]; then
+    info "legacy registration будет удалена после успешного install-all: ${SYNAPSE_CFG_DIR}/lk-as.yaml"
 else
-    header_text "4/6  lk-as.yaml (откат)"
-    if [[ "$DRY_RUN" != true && -f "${SYNAPSE_CFG_DIR}/lk-as.yaml" ]]; then
-        rm -f "${SYNAPSE_CFG_DIR}/lk-as.yaml"
-        ok "удалён: ${SYNAPSE_CFG_DIR}/lk-as.yaml"
-    else
-        info "активной копии в ${SYNAPSE_CFG_DIR} нет"
-    fi
-    info "inventory-копию ${AS_FILE} (там токены) можно удалить вручную"
+    info "legacy registration в ${SYNAPSE_CFG_DIR} отсутствует"
+fi
+info "native registration создаёт MDAD: livekit-jwt-service/registration.yaml"
+if [[ "$UNINSTALL" == true ]]; then
+    info "inventory-копию ${AS_FILE} можно удалить вручную"
 fi
 
 # === 5. nginx ===
@@ -531,23 +477,9 @@ else
         just roles
         just install-all
     )
-    # env-file прочитывается при docker create, а не на ходу уже работающего
-    # контейнера. MDAD условный рестарт смотрит на изменение unit-файла
-    # и т.п. - если unit не переписался (а нельзя не переписать, если изменён
-    # только env-file), рестарт может пропуститься, и контейнер останется со
-    # старым env (на практике проверено: env-file новее контейнера).
-    # Проверяем Config.Env и при расхождении рестартим сознательно.
-    if [[ "$DRY_RUN" != true ]] && command -v docker &>/dev/null &&
-        docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "matrix-livekit-jwt-service"; then
-        as_keys_now="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' matrix-livekit-jwt-service 2>/dev/null |
-            grep -cE '^(LIVEKIT_AS_TOKEN|LIVEKIT_HS_TOKEN)=' || true)"
-        want_keys=0
-        [[ "$UNINSTALL" == false ]] && want_keys=2
-        if [[ "${as_keys_now:-0}" -ne "$want_keys" ]]; then
-            info "контейнер jwt-сервиса сидит на устаревшем env (есть ${as_keys_now:-0} ключей, ожидалось ${want_keys}) - рестарт"
-            systemctl restart matrix-livekit-jwt-service
-            sleep 4
-        fi
+    if [[ -f "${SYNAPSE_CFG_DIR}/lk-as.yaml" ]]; then
+        rm -f "${SYNAPSE_CFG_DIR}/lk-as.yaml"
+        ok "удалена legacy registration после применения native-конфига"
     fi
     ok "ansible применён"
 fi
@@ -602,7 +534,7 @@ if [[ "$SKIP_SMOKE" == false && "$DRY_RUN" != true && "$SKIP_INSTALL" != true ]]
             401 | 400 | 403 | 500 | 501) ok "MSC4512-прокси зарегистрирован (HTTP ${code} - дальше отвечает jwt-сервис)" ;;
             404)
                 SMOKE_BAD=true
-                err "MSC4512-прокси: 404 - роут не зарегистрирован (нет msc4512_enabled / lk-as.yaml не смонтирован / Synapse < 1.161). Логи: journalctl -u matrix-synapse"
+                err "MSC4512-прокси: 404 - роут не зарегистрирован (нет msc4512_enabled / native registration не создана / Synapse < 1.161). Логи: journalctl -u matrix-synapse"
                 ;;
             502 | 504) warn "MSC4512-прокси: HTTP ${code} - форвард на jwt-сервис не поднят (journalctl -u matrix-livekit-jwt-service; docker logs контейнера пуст, log-driver=none)" ;;
             000) info "MSC4512-прокси: нет ответа (узел ещё стартует)" ;;
@@ -635,31 +567,11 @@ if [[ "$SKIP_SMOKE" == false && "$DRY_RUN" != true && "$SKIP_INSTALL" != true ]]
     fi
 
     if command -v docker &>/dev/null && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "matrix-livekit-jwt-service"; then
-        # версия образа: AS-режим есть с 0.7 (mdad master: 0.7.0 на сегодня)
         lks_ver="$(docker inspect --format '{{.Config.Image}}' matrix-livekit-jwt-service 2>/dev/null | awk -F: '{print $NF}')"
-        if [[ "$lks_ver" == "latest" ]]; then
-            info "lk-jwt-service: образ :latest (= то, на что сейчас указывает реестр; актуальная версия ниже)"
-        elif [[ "$lks_ver" =~ ^(0\.[0-6])\.[0-9]+$ ]]; then
-            warn "lk-jwt-service ${lks_ver} < 0.7 - AS-режим (LIVEKIT_AS_TOKEN/...) в этой версии не читается"
-            info "  обнови: matrix_livekit_jwt_service_version: latest в vars.yml + just install-all"
+        if [[ "$lks_ver" =~ ^0\.([0-9]|10)\. ]]; then
+            warn "lk-jwt-service ${lks_ver} < 0.11 - обнови MDAD и повтори just install-all"
         elif [[ "$lks_ver" =~ ^[0-9] ]]; then
-            ok "lk-jwt-service: образ v${lks_ver} (>= 0.7, AS-режим есть)"
-        fi
-        if [[ "$UNINSTALL" == false ]]; then
-            # Читаем env из Config.Env, а не из docker-логов: во всех MDAD-unit
-            # стоит --log-driver=none, stdout контейнера сбрасывается в null -
-            # grep docker-логов в этом режиме сломан by design.
-            as_env_keys="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' matrix-livekit-jwt-service 2>/dev/null |
-                grep -cE '^(LIVEKIT_AS_TOKEN|LIVEKIT_HS_TOKEN|LIVEKIT_HS_SERVER_NAME)=' || true)"
-            if [[ "${as_env_keys:-0}" -ge 2 ]]; then
-                ok "jwt-сервис: AS-конфиг активен (видит LIVEKIT_AS_TOKEN/HS_TOKEN из env)"
-            else
-                SMOKE_BAD=true
-                warn "jwt-сервис: AS-env (LIVEKIT_AS_TOKEN/HS_TOKEN) из vars.yml ещё не попал в контейнер"
-                info "  env-file прочитывается только при пересоздании. Рестартни: systemctl restart matrix-livekit-jwt-service"
-            fi
-        else
-            info "jwt-сервис: AS-env исчезнет после следующего install-all"
+            ok "lk-jwt-service: образ v${lks_ver} (native AS-режим)"
         fi
     else
         info "контейнер matrix-livekit-jwt-service не найден (docker недоступен?) - skip"

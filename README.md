@@ -35,10 +35,8 @@ bash deploy.sh --full --domain example.com --email admin@example.com
    для LiveKit/TURN. **ufw опционален** - `--with-firewall` если нужен.
 4. **Ansible** - `just install-all` поднимает Synapse + Postgres + Element Web +
    LiveKit + ntfy + MAS.
-5. **AS-режим звонков (MSC4512)** - если в wizard ответил `y` на вопрос про
-   AS-режим: deploy pre-seed'ит `lk-as.yaml` до install-all и после него
-   гоняет `tools/install-livekit-as.sh` (см. раздел «AS-режим»). Legacy-звонки
-   при этом не трогает. **ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА** - можно ответить `n`.
+5. **AS-режим звонков (MSC4512)** - если в wizard ответил `y`, MDAD создаёт
+   штатную registration во время install-all. Legacy-звонки остаются включёнными.
 6. **Создание админа** - в конце выводится готовая команда.
 
 После: заходи на `https://element.example.com` → логин `admin` → работает.
@@ -123,12 +121,9 @@ bash deploy.sh --full --domain example.com --email admin@example.com
      (если не передан - порты открываются в cloud security group, не в iptables)
  3. **Ansible** (~10-20 мин):
     - `just roles` (загрузка ansible-ролей)
-    - pre-seed `lk-as.yaml` в synapse config-dir (только если AS-режим включён)
-    - `just install-all` (установка Synapse + Postgres + Element + LiveKit + ntfy + MAS)
- 4. **AS-режим** - `tools/install-livekit-as.sh` (только если AS-режим включён):
-    сверяет токены, кладёт `lk-as.yaml`, перезапускает synapse + jwt-service,
-    гоняет smoke-проверки.
- 5. **Готово** - вывод "Что дальше" с командой создания админа.
+    - `just install-all` (установка Synapse + Postgres + Element + LiveKit + ntfy + MAS,
+      включая native LiveKit AS registration)
+ 4. **Готово** - вывод "Что дальше" с командой создания админа.
 
 ## Создать админа (последний шаг)
 
@@ -160,23 +155,22 @@ homeserver как **application service**, клиент берёт токен ч
 Минус: поддерживают только клиенты с MSC4512 (свежие Element Call / Element X).
 Старый путь **остаётся включённым параллельно** — старые клиенты живут на нём.
 
-Требования: Synapse `v1.161+` и lk-jwt-service `0.7+` (kit пинит `latest`).
+Требования: Synapse `v1.161+` и lk-jwt-service `0.11+` (версия управляется MDAD).
 Детали и диагностика: [docs/LIVEKIT-AS-MODE-MSC4512.md](docs/LIVEKIT-AS-MODE-MSC4512.md).
 
 ## Три сценария включения
 
 | Сценарий | Команда | Для кого |
 |----------|---------|----------|
-| **С нуля** через `deploy.sh --full` | В wizard ответить `y` на вопрос про AS-режим — deploy сам pre-seed'ит `lk-as.yaml` до Ansible и гоняет `install-livekit-as.sh` после | новый сервер целиком |
-| **Уже развёрнут** (vars.yml есть, AS не включался) | `bash tools/install-livekit-as.sh` | после добавления AS-блоков в vars.yml (см. [VARS-REFERENCE](docs/VARS-REFERENCE.md)) |
-| **Самодостаточный онбординг** | `bash tools/livekit-as-setup.sh` | любой развёрнутый сервер — сам делает PyYAML-merge vars.yml, кладёт registration и применяет |
+| **С нуля** через `deploy.sh --full` | В wizard ответить `y` на вопрос про AS-режим — registration создаст MDAD | новый сервер целиком |
+| **Уже развёрнут** (vars.yml есть, AS не включался) | `bash tools/livekit-as-setup.sh` | сам делает PyYAML-merge vars.yml и применяет native registration |
+| **Проверка после install-all** | `bash tools/install-livekit-as.sh` | проверяет native registration и запускает smoke-тесты |
 
 `livekit-as-setup.sh` делает всё автоматически и идемпотентно:
-- merge AS-блоков в `vars.yml` через PyYAML (чужие значения не трогает);
-- кладёт `lk-as.yaml` (токены) рядом с `vars.yml` и в synapse config-dir;
+- merge AS-блоков и токенов native registration в `vars.yml` через PyYAML;
+- удаляет legacy `lk-as.yaml`, чтобы её prefix не дублировал MDAD registration;
 - гоняет `just roles && just install-all`;
-- живые smoke-проверки: `federation/version`, `rtc/transports`, MSC4512-прокси,
-  `LIVEKIT_AS_TOKEN/HS_TOKEN` в env контейнера (`docker inspect ... Config.Env`).
+- живые smoke-проверки: `federation/version`, `rtc/transports`, MSC4512 и MSC4502.
 
 Опции: `--dry-run` (только проверки, без root), `--skip-install` (без ansible),
 `--skip-smoke`, `--uninstall` (откат), `-y`.
@@ -188,9 +182,8 @@ bash tools/livekit-as-setup.sh --uninstall    # убирает блоки из v
                                               # registration + переустанавливает
 ```
 
-После отката звонки через `livekit_service_url` снова работают по-старому.
-`--uninstall` сам убирает блоки из `vars.yml`, удаляет `lk-as.yaml` и
-перезапускает synapse + jwt-service.
+`--uninstall` отключает JWT Service: в LiveKit 0.11+ нельзя выключить только
+AS-режим, оставив standalone-сервис, поэтому звонки через LiveKit перестанут работать.
 
 ---
 
@@ -258,7 +251,7 @@ bash /root/matrix-deploy-kit/tools/logrotate-matrix.sh
 | `nuke-user.sh` | Полное удаление пользователя (GDPR): аккаунт в MAS и Synapse + redact всех его сообщений |
 | `tune-system.sh` | sysctl + ulimit для Synapse |
 | `migrate-to-compose-v2.sh` | Разовая миграция docker-compose v1 → v2 |
-| `install-livekit-as.sh` | Пост-deploy установка AS-режима звонков: сверка токенов + `lk-as.yaml` + рестарт + smoke |
+| `install-livekit-as.sh` | Проверка native AS registration, удаление legacy-файла и smoke-тесты |
 | `livekit-as-setup.sh` | Самодостаточный онбординг AS-режима на уже развёрнутый сервер (PyYAML-merge vars.yml, `--uninstall`, `--dry-run`) |
 | `_lib.sh` | Общая библиотека (log/warn/die/gen_dynamic_port) |
 

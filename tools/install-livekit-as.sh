@@ -3,7 +3,7 @@
 # Install LiveKit JWT Service AS-mode (MSC4512, MSC4502) — ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА
 # =============================================================================
 #
-# Ставит lk-as.yaml в ${DATA_PATH}/synapse/config/, выравнивает права,
+# Проверяет native registration MDAD, удаляет legacy lk-as.yaml,
 # валидирует vars.yml/nginx, затем перезапускает synapse + jwt-service.
 #
 # Запускать ПОСЛЕ `just install-all` с vars.yml от wizard'а c LIVEKIT_AS_MODE=true.
@@ -36,7 +36,7 @@ usage() {
     cat <<EOF
 $(header_text "install-livekit-as.sh" 2>&1 || true)
 
-Ставит Application Service режим lk-jwt-service (MSC4512/MSC4502).
+Проверяет native Application Service режим lk-jwt-service (MSC4512/MSC4502).
 ⚠️  ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА - используй осторожно. legacy-путь не трогает.
 
 Опции:
@@ -106,19 +106,18 @@ fi
 [[ -n "$VARS_FILE" && -f "$VARS_FILE" ]] || die "vars.yml не найден. Укажи --vars PATH"
 
 AS_FILE="$(dirname "$VARS_FILE")/lk-as.yaml"
-[[ -f "$AS_FILE" ]] || die "lk-as.yaml не найден рядом с vars.yml (${AS_FILE}). Ответь на вопрос про AS-режим в wizard'е."
 
 echo ""
 echo -e "${BOLD}${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo -e "${BOLD}${YELLOW}  ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА - lk-jwt-service AS-mode (MSC4512)${NC}"
 echo -e "${BOLD}${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 info "vars.yml: ${VARS_FILE}"
-info "AS file:  ${AS_FILE}"
+[[ -f "$AS_FILE" ]] && info "Legacy AS file: ${AS_FILE}"
 echo ""
 
 # --- 1) валидация vars.yml ---
 header_text "1/5  Валидация vars.yml"
-vars_disable_native_livekit_as_for_legacy "$VARS_FILE"
+vars_remove_obsolete_livekit_jwt_settings "$VARS_FILE"
 MISSING=0
 _check_var() {
     if grep -q "^$1:" "$VARS_FILE"; then
@@ -129,10 +128,9 @@ _check_var() {
     fi
 }
 _check_var "matrix_synapse_experimental_features_custom"
-_check_var "matrix_synapse_app_service_config_files"
 _check_var "matrix_synapse_matrix_rtc_transports"
-_check_var "matrix_livekit_jwt_service_environment_variables_extension"
-_check_var "matrix_livekit_jwt_service_appservice_enabled"
+_check_var "matrix_livekit_jwt_service_appservice_registration_as_token"
+_check_var "matrix_livekit_jwt_service_appservice_registration_hs_token"
 _check_var "livekit_server_path_prefix"
 
 # Флаги ВНУТРИ custom-блока: их отсутствие = 404 M_UNRECOGNIZED на MSC-эндпоинтах.
@@ -151,36 +149,18 @@ for flag in msc4512_enabled msc4502_enabled; do
 done
 [[ "$MISSING" -eq 0 ]] || die "В vars.yml не хватает блоков (см. выше). Ответь 'y' на вопрос AS-режима в wizard'е и перегенерируй vars."
 
-# AS-режим есть с 0.7; kit пинит latest, чтобы образ сам обновлялся
-JWT_VER="$(awk '/^matrix_livekit_jwt_service_version:/ {sub(/^matrix_livekit_jwt_service_version:[[:space:]]*/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' "$VARS_FILE")"
-if [[ "$JWT_VER" == "latest" ]]; then
-    ok "  jwt-service version: latest (образ сам обновляется)"
-elif [[ -n "$JWT_VER" ]]; then
-    warn "  jwt-service version: ${JWT_VER} (работает при >= 0.7; для авто-обновления лучше latest)"
-else
-    warn "  matrix_livekit_jwt_service_version не задан (mdad-default 0.7.0; лучше latest)"
-fi
-
 if grep -q "^matrix_synapse_matrix_rtc_transports_custom:" "$VARS_FILE"; then
     warn "найден matrix_synapse_matrix_rtc_transports_custom — хотя мы делаем ОДИН override из плейбука"
     warn "  возможно получится ДВЕ livekit-записи (default + custom). Тогда transports.url дублируется:"
     warn "  клиент возьмёт ту, которая первая. Проверь что custom не дублирует нашу структуру."
 fi
 
-# --- 2) сверка токенов lk-as.yaml vs env-extension in vars.yml ---
-header_text "2/5  Сверка токенов"
-AS_T_FILE="$(awk -F'"' '/^as_token:/ {print $2; exit}' "$AS_FILE")"
-HS_T_FILE="$(awk -F'"' '/^hs_token:/ {print $2; exit}' "$AS_FILE")"
-# Токены в vars.yml - в block-scalar env-расширения. PyYAML-перегенерация
-# (livekit-as-setup.sh) перекраивает формат в single-line quoted c переносами,
-# поэтому извлекаем значение, а не строку целиком.
-_env_token() { grep -oE "$1=[A-Za-z0-9]+" "$VARS_FILE" | head -1 | cut -d'=' -f2; }
-AS_T_VARS="$(_env_token LIVEKIT_AS_TOKEN)"
-HS_T_VARS="$(_env_token LIVEKIT_HS_TOKEN)"
-[[ -n "$AS_T_FILE" && -n "$HS_T_FILE" ]] || die "Не смог прочитать as_token/hs_token из $AS_FILE"
-[[ "$AS_T_FILE" == "$AS_T_VARS" ]] || die "as_token в файле != LIVEKIT_AS_TOKEN в vars.yml"
-[[ "$HS_T_FILE" == "$HS_T_VARS" ]] || die "hs_token в файле != LIVEKIT_HS_TOKEN в vars.yml"
-ok "  токены совпадают"
+# --- 2) токены native registration ---
+header_text "2/5  Проверка токенов"
+AS_T_FILE="$(awk '/^matrix_livekit_jwt_service_appservice_registration_as_token:/ {sub(/^matrix_livekit_jwt_service_appservice_registration_as_token:[[:space:]]*/,""); gsub(/^["'"'"']|["'"'"']$/,""); print; exit}' "$VARS_FILE")"
+HS_T_FILE="$(awk '/^matrix_livekit_jwt_service_appservice_registration_hs_token:/ {sub(/^matrix_livekit_jwt_service_appservice_registration_hs_token:[[:space:]]*/,""); gsub(/^["'"'"']|["'"'"']$/,""); print; exit}' "$VARS_FILE")"
+[[ -n "$AS_T_FILE" && -n "$HS_T_FILE" ]] || die "Не смог прочитать токены native registration из $VARS_FILE"
+ok "  токены native registration заданы"
 
 # --- 3) валидация nginx ---
 header_text "3/5  Валидация nginx"
@@ -206,19 +186,19 @@ else
     info "  nginx не установлен (Traefik-only?) — проверку пропускаем"
 fi
 
-# --- 4) установка lk-as.yaml ---
-header_text "4/5  Установка lk-as.yaml"
-# matrix_base_data_path может быть закомментирован дефолтом — берём только активную строку
+# --- 4) native registration ---
+header_text "4/5  Native registration"
 SYNAPSE_CFG="${DATA_PATH_LK:-$(awk '/^matrix_base_data_path:/ {sub(/^matrix_base_data_path:[[:space:]]*/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' "$VARS_FILE")}"
 SYNAPSE_CFG="${SYNAPSE_CFG:-/matrix}"
-SYNAPSE_CFG_DIR="${SYNAPSE_CFG}/synapse/config"
-[[ -d "$SYNAPSE_CFG_DIR" ]] || die "Каталог ${SYNAPSE_CFG_DIR} не существует. Сначала just install-all."
+NATIVE_REG="${SYNAPSE_CFG}/livekit-jwt-service/registration.yaml"
+[[ -f "$NATIVE_REG" ]] || die "Native registration не найдена: ${NATIVE_REG}. Сначала just install-all."
+ok "  native registration: ${NATIVE_REG}"
 
-DEST="${SYNAPSE_CFG_DIR}/lk-as.yaml"
-# Владелец = host-юзер MDAD (matrix_user_name, дефолт "matrix")
-install -m 640 -o "$(stat -c %U "${SYNAPSE_CFG_DIR}/homeserver.yaml" 2>/dev/null || echo matrix)" \
-    -g "$(stat -c %G "${SYNAPSE_CFG_DIR}/homeserver.yaml" 2>/dev/null || echo matrix)" "$AS_FILE" "$DEST"
-ok "  установлено: ${DEST} (mode 640, owner по аналогии с homeserver.yaml)"
+DEST="${SYNAPSE_CFG}/synapse/config/lk-as.yaml"
+if [[ -f "$DEST" ]]; then
+    rm -f "$DEST"
+    ok "  legacy registration удалена: ${DEST}"
+fi
 
 if [[ "$SKIP_RESTART" != true ]]; then
     if [[ "$ASSUME_YES" != true ]]; then
@@ -257,7 +237,7 @@ PROXY_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 -X POST \
 if [[ "$PROXY_CODE" == "404" ]]; then
     SMOKE_BAD=true
     err "  прокси отдаёт 404 M_UNRECOGNIZED - НЕ работает AS-проксирование"
-    err "  причины: нет msc4512_enabled, lk-as.yaml не подключён и т.п. См. docs/LIVEKIT-AS-MODE-MSC4512.md"
+    err "  причины: нет msc4512_enabled, native registration не создана и т.п. См. docs/LIVEKIT-AS-MODE-MSC4512.md"
 else
     ok "  MSC4512-прокси жив (HTTP ${PROXY_CODE}; сервис отвечает своей ошибкой - что и надо)"
 fi
@@ -278,9 +258,9 @@ fi
 
 echo ""
 if [[ "$SMOKE_BAD" == true ]]; then
-    warn "Файл на месте, но smoke не пройден - допроверяй до реального звонка."
+    warn "Native registration на месте, но smoke не пройден - допроверяй до реального звонка."
 else
-    log "AS-режим установлен. Проверь реальный звонок в свежем Element Call/Web."
+    log "AS-режим проверен. Проверь реальный звонок в свежем Element Call/Web."
 fi
 info "Логи: journalctl -fu matrix-livekit-jwt-service"
-info "Откат:  rm ${DEST} + убрать блок из vars.yml + just install-all"
+info "Откат:  bash ${SCRIPT_DIR}/livekit-as-setup.sh --uninstall"

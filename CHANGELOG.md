@@ -9,14 +9,12 @@
   свежесть бэкапа проверяется также в штатном
   `/var/matrix/postgres-backup/data/last`, а не только в каталоге `backup.sh`.
   Добавлены end-to-end тесты обоих сценариев.
-- **Synapse 1.165 crash-loop после обновления MDAD в legacy AS-режиме.** Новый
-  MDAD автоматически добавляет собственную LiveKit registration с тем же
-  `io.element.msc4512.proxy_prefix: rtc/livekit`, что и kit'овская
-  `/data/lk-as.yaml`; Synapse отклоняет пересекающиеся prefix при старте.
-  Генератор, onboarding и installer теперь явно задают
-  `matrix_livekit_jwt_service_appservice_enabled: false`, а `update.sh`
-  исправляет существующие legacy-конфиги до `install-all`. Добавлены
-  регрессионные тесты для сохранения native-only конфигурации.
+- **LiveKit JWT Service 0.11+ и дублирование AS registration.** MDAD теперь
+  всегда запускает JWT Service как Application Service и отклоняет
+  `matrix_livekit_jwt_service_appservice_enabled`. Генератор и onboarding
+  используют штатную registration MDAD; `update.sh` переносит токены в
+  `matrix_livekit_jwt_service_appservice_registration_*_token`, удаляет legacy
+  `/data/lk-as.yaml`, устаревшие version/healthcheck-overrides и запрещённый флаг.
 - **502 "Unable to verify room membership" после обновления lk-jwt-service до 0.9.0.**
   В 0.9.0 standalone-эндпоинты (`/sfu/get`, `/get_token`) стали проверять
   membership через MSC4502 `is_joined`, а Synapse регистрирует этот роут только
@@ -49,28 +47,18 @@
   (livekit = `livekit_server_config_turn_tls_port` (default 5350), coturn =
   `coturn_container_stun_tls_host_bind_port_tcp` (default 5349)); playbook ищется
   по `PLAYBOOK_ROOT` (default /root/matrix-docker-ansible-deploy).
-- **AS-режим lk-jwt-service (MSC4512/MSC4502) - звонки через `lk-as.yaml`**
-  (ЭКСПЕРИМЕНТАЛЬНАЯ ФИЧА). Звонки проксируются Synapse'ом на jwt-сервис
-  как Application Service вместо `livekit_service_url` (deprecated в
-  Synapse 1.161). Три сценария:
-  - С нуля: `deploy.sh --full` + `y` на вопрос wizard'а - deploy pre-seed'ит
-    `lk-as.yaml` в synapse config-dir до install-all (Synapse `open()`'ит
-    каждый путь из `app_service_config_files` при старте, файла нет =
-    crash-loop) и гоняет `tools/install-livekit-as.sh` после.
-  - Пост-deploy: `tools/install-livekit-as.sh` (кладёт registration, сверяет
-    токены vars.yml с lk-as.yaml, рестартит сервисы, smoke).
-  - Живой сервер: `tools/livekit-as-setup.sh` - сам добавляет блоки в
-    vars.yml (PyYAML-merge, идемпотентно), генерит/сохраняет токены,
-    применяет через install-all, smoke-проверки; `--uninstall` снимает.
-  Требования: Synapse v1.161+, lk-jwt-service 0.7+ (kit пинит `latest`).
+- **AS-режим lk-jwt-service (MSC4512/MSC4502).** Звонки проксируются Synapse'ом
+  на jwt-сервис как Application Service вместо `livekit_service_url` (deprecated в
+  Synapse 1.161). С нуля registration создаёт MDAD во время `deploy.sh --full`;
+  на живом сервере `tools/livekit-as-setup.sh` добавляет настройки и токены через
+  PyYAML-merge. `tools/install-livekit-as.sh` выполняет post-deploy smoke-проверки.
+  Требования: Synapse v1.161+, lk-jwt-service 0.11+.
   Статус/ограничения/откат: `docs/LIVEKIT-AS-MODE-MSC4512.md` +
   `docs/KNOWN-LIMITATIONS.md` п.10.
 - **`tools/tests/`** - собственный bash test-runner (`run-tests.sh`) без
   внешних зависимостей, совместимый с API bats-core (setup/teardown/test_*,
-  assert/assert_eq/assert_fail/assert_contains/skip/pass). 20 unit-тестов
-  на 2 файла: `test_lib.sh` (13 - хелперы `_lib.sh`: `gen_dynamic_port`,
-  `yes_no`, `require_cmd`, `header_text`, `die`) и `test_preflight.sh`
-  (7 - флаги/коды возврата). `--tap` режим для CI.
+  assert/assert_eq/assert_fail/assert_contains/skip/pass). Регрессионные тесты
+  хелперов, healthcheck, preflight и миграции LiveKit AS. `--tap` режим для CI.
 - **CI как gate, не advisory** - `shfmt -d` теперь fail-build, а не
   предупреждение. Все 16 скриптов отформатированы `shfmt -i 4 -ci`.
   Существующие файлы тоже - kit теперь enforce единый стиль.
